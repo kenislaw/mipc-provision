@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.etl
+*.pcap
+cam-pktmon.txt
+*hotspot*.txt
+.env
