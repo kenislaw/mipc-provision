@@ -25,6 +25,8 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(got["CAMERA_AP_SSID"], "env")
 
     def test_ssid_is_escaped_for_the_profile(self):
+        source = _PATH.read_text(encoding="utf-8")
+        self.assertIn("escape(name), name.encode().hex().upper(), escape(name)", source)
         self.assertEqual(scan.escape("a<b&c>"), "a&lt;b&amp;c&gt;")
 
 

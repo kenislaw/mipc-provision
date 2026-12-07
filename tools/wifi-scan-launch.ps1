@@ -39,14 +39,19 @@ try {
     Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null
     Write-Output "task_created"
     Start-ScheduledTask -TaskName $taskName
-    $deadline = (Get-Date).AddSeconds(200)
+    # Wait for the task itself, not a fixed time: the folder must outlive
+    # Python, and an early exit writes no result file.
+    $deadline = (Get-Date).AddSeconds(600)
     do {
         Start-Sleep -Seconds 2
-        if (Test-Path -LiteralPath $out) {
-            $t = Get-Content -LiteralPath $out -Raw
-            if ($t -match "(?m)^done\s*$") { break }
-        }
-    } while ((Get-Date) -lt $deadline)
+        $state = (Get-ScheduledTask -TaskName $taskName).State
+    } while ($state -in @("Running", "Queued") -and (Get-Date) -lt $deadline)
+    if ($state -in @("Running", "Queued")) {
+        Stop-ScheduledTask -TaskName $taskName
+        Write-Output "task_stopped_after_600s"
+    }
+    $info = Get-ScheduledTaskInfo -TaskName $taskName
+    Write-Output ("task_result " + $info.LastTaskResult)
     if (Test-Path -LiteralPath $out) { Get-Content -LiteralPath $out }
 } finally {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
