@@ -71,6 +71,24 @@ class PktmonTests(unittest.TestCase):
         self.assertNotIn("seq 100", report)
         self.assertIn("payload 192 packets 1", report)
 
+    def test_interleaved_copies_count_once(self):
+        a = "\t%s.59351 > %s.3001: Flags [P.], seq 100:196, ack 50, win 100, length 96" % (CAM, PEER)
+        b = "\t%s.59352 > %s.3001: Flags [P.], seq 700:796, ack 9, win 100, length 96" % (CAM, PEER)
+        text = "\n".join([
+            hdr("17:04:46.501000000"), a,
+            hdr("17:04:46.501100000"), b,
+            hdr("17:04:46.501200000"), a,
+            hdr("17:04:46.501300000"), b,
+        ]) + "\n"
+        got = summarize(text, CAM)
+        self.assertEqual(got["tcp_packets"], 2)
+        self.assertEqual(got["payload_bytes"][("out", PEER, "3001")], 192)
+
+    def test_udp_is_not_called_tcp(self):
+        report = format_report(summarize(sample(), CAM))
+        self.assertIn("udp %s:12345 -> 192.168.137.1:53" % CAM, report)
+        self.assertIn("tcp %s:59351 -> %s:3001" % (CAM, PEER), report)
+
     def test_utf16_capture(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "cap.txt"

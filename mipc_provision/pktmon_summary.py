@@ -90,6 +90,10 @@ def _events(text, camera_ip):
 def summarize(text, camera_ip, window_us=WINDOW_US):
     icmp = set()
     tcp = []
+    # Copies of two packets can interleave (A, B, A, B), so each packet is
+    # matched against the last time its own identity was seen, not only
+    # against the previous record.
+    last = {}
     dns = Counter()
 
     def take_names(rest):
@@ -102,12 +106,15 @@ def summarize(text, camera_ip, window_us=WINDOW_US):
                 take_names(rest)
                 icmp.add(ident)
             continue
-        if tcp and tcp[-1][0] == ident and ts - tcp[-1][1] <= window_us:
-            tcp[-1][1] = ts
-            tcp[-1][2] += 1
+        seen = last.get(ident)
+        if seen is not None and 0 <= ts - seen[1] <= window_us:
+            seen[1] = ts
+            seen[2] += 1
             continue
         take_names(rest)
-        tcp.append([ident, ts, 1])
+        record = [ident, ts, 1]
+        tcp.append(record)
+        last[ident] = record
 
     icmp_counts = Counter((src, dst, kind) for src, dst, kind, _, _ in icmp)
     flows = Counter()
@@ -149,8 +156,17 @@ def format_report(summary):
     for key, n in summary["flows"].most_common():
         src, sport, dst, dport, flags, nbytes = key
         lines.append(
-            "tcp %s:%s -> %s:%s flags %s payload %s packets %d"
-            % (src, sport, dst, dport, flags or "-", nbytes, n)
+            "%s %s:%s -> %s:%s flags %s payload %s packets %d"
+            % (
+                "tcp" if flags else "udp",
+                src,
+                sport,
+                dst,
+                dport,
+                flags or "-",
+                nbytes,
+                n,
+            )
         )
     names = ",".join(name for name, _n in summary["dns"].most_common(40))
     lines.append("dns %s" % names)
