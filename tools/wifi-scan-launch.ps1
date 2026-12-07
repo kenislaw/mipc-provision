@@ -6,37 +6,50 @@ param(
     [string]$Python = "python"
 )
 
-$ErrorActionPreference = "Continue"
-$script = Join-Path $PSScriptRoot "wifi_scan_system.py"
-$out = Join-Path $env:TEMP "mipc-wifi-scan.txt"
-$runner = Join-Path $env:TEMP "mipc-wifi-scan-run.cmd"
-$lines = @(
-    "@echo off",
-    "set CAMERA_AP_SSID=$CameraApSsid",
-    "set LOCATION_SID=$LocationSid",
-    "set WIFI_IFACE=$WifiIface",
-    "set SCAN_OUT=$out"
-)
-if ($HomeProfile) { $lines += "set HOME_PROFILE=$HomeProfile" }
-$lines += "`"$Python`" `"$script`""
-Set-Content -LiteralPath $runner -Value ($lines -join "`r`n") -Encoding ascii
-if (Test-Path $out) { Remove-Item $out -Force }
-schtasks /Delete /TN CamWifiScan /F 2>$null | Out-Null
+# The task runs as SYSTEM. Everything it runs or reads lives in a new
+# folder under Program Files, which ordinary users cannot write, so no
+# user process can swap the script or the settings before it starts.
+# Settings travel as JSON, never pasted into a batch file.
+
+$ErrorActionPreference = "Stop"
+$pythonExe = (Get-Command $Python -CommandType Application | Select-Object -First 1).Source
+if ($pythonExe -like "$env:USERPROFILE\*") {
+    Write-Warning "SYSTEM will run $pythonExe, which this user can change. A Python installed for all users is safer."
+}
+$work = Join-Path $env:ProgramFiles ("mipc-provision-scan-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $work | Out-Null
+$taskName = "CamWifiScan"
 try {
-    $create = schtasks /Create /TN CamWifiScan /TR $runner /SC ONCE /ST 00:00 /RU SYSTEM /RL HIGHEST /F 2>&1 | Out-String
-    Write-Output ("create " + $create.Trim())
-    schtasks /Run /TN CamWifiScan | Out-Null
+    $script = Join-Path $work "wifi_scan_system.py"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "wifi_scan_system.py") -Destination $script
+    $out = Join-Path $work "scan.txt"
+    $params = Join-Path $work "scan.json"
+    $settings = [ordered]@{
+        CAMERA_AP_SSID = $CameraApSsid
+        LOCATION_SID   = $LocationSid
+        WIFI_IFACE     = $WifiIface
+        SCAN_OUT       = $out
+    }
+    if ($HomeProfile) { $settings.HOME_PROFILE = $HomeProfile }
+    [System.IO.File]::WriteAllText($params, ($settings | ConvertTo-Json), [System.Text.UTF8Encoding]::new($false))
+
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    $action = New-ScheduledTaskAction -Execute $pythonExe -Argument "`"$script`" `"$params`"" -WorkingDirectory $work
+    $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+    Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null
+    Write-Output "task_created"
+    Start-ScheduledTask -TaskName $taskName
     $deadline = (Get-Date).AddSeconds(200)
     do {
         Start-Sleep -Seconds 2
-        if (Test-Path $out) {
+        if (Test-Path -LiteralPath $out) {
             $t = Get-Content -LiteralPath $out -Raw
             if ($t -match "(?m)^done\s*$") { break }
         }
     } while ((Get-Date) -lt $deadline)
+    if (Test-Path -LiteralPath $out) { Get-Content -LiteralPath $out }
 } finally {
-    schtasks /Delete /TN CamWifiScan /F 2>$null | Out-Null
-    Remove-Item -LiteralPath $runner -Force -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     Write-Output "task_deleted"
 }
-if (Test-Path $out) { Get-Content -LiteralPath $out }

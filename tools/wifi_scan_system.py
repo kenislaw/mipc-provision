@@ -5,7 +5,12 @@ that is already known does not. This process sets location on, scans one
 interface, joins only the SSID in CAMERA_AP_SSID when that network is Open,
 then sets location back off.
 
-Environment:
+Settings come from a JSON file named as the only argument, or from the
+environment. tools/wifi-scan-launch.ps1 writes the JSON file into a
+folder only administrators can write, so SYSTEM reads nothing a user
+process could have changed.
+
+Keys and environment names:
     CAMERA_AP_SSID   exact SSID, one candidate
     LOCATION_SID     user SID whose UserGlobal location row is updated
     WIFI_IFACE       default: Wi-Fi 2
@@ -13,13 +18,16 @@ Environment:
     SCAN_OUT         default: %TEMP%\\mipc-wifi-scan.txt
 """
 
+import json
 import os
 import re
 import sqlite3
 import subprocess
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 DB = r"C:\ProgramData\Microsoft\Windows\CapabilityAccessManager\CapabilityConsentStorage.db"
 
@@ -83,14 +91,25 @@ def camera_ip(iface):
     return (ip.stdout or "").strip()
 
 
+def settings(argv, environ):
+    """Values from the JSON file in argv[1] when given, else the environment."""
+    if len(argv) > 1:
+        data = json.loads(Path(argv[1]).read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            raise SystemExit("settings file must hold an object")
+        return {str(k): str(v) for k, v in data.items() if v is not None}
+    return dict(environ)
+
+
 def main():
-    ssid = os.environ.get("CAMERA_AP_SSID", "")
-    sid = os.environ.get("LOCATION_SID", "")
+    conf = settings(sys.argv, os.environ)
+    ssid = conf.get("CAMERA_AP_SSID", "")
+    sid = conf.get("LOCATION_SID", "")
     if not ssid or not sid:
         raise SystemExit("set CAMERA_AP_SSID and LOCATION_SID")
-    iface = os.environ.get("WIFI_IFACE", "Wi-Fi 2")
-    home = os.environ.get("HOME_PROFILE", "")
-    out = Path(os.environ.get("SCAN_OUT", str(Path(os.environ.get("TEMP", ".")) / "mipc-wifi-scan.txt")))
+    iface = conf.get("WIFI_IFACE", "Wi-Fi 2")
+    home = conf.get("HOME_PROFILE", "")
+    out = Path(conf.get("SCAN_OUT", str(Path(conf.get("TEMP", ".")) / "mipc-wifi-scan.txt")))
     xml = out.with_suffix(".xml")
     lines = [datetime.now().astimezone().isoformat()]
     joined = False
@@ -132,8 +151,8 @@ def main():
     <useOneX>false</useOneX>
   </authEncryption></security></MSM>
 </WLANProfile>
-""" % (name, name.encode().hex().upper(), name),
-                encoding="ascii",
+""" % (escape(name), name.encode().hex().upper(), escape(name)),
+                encoding="utf-8",
             )
             subprocess.run(
                 ["netsh.exe", "wlan", "add", "profile", "filename=%s" % xml, "interface=%s" % iface, "user=all"],
@@ -163,7 +182,9 @@ def main():
     finally:
         try:
             log(lines, "set2=%s" % set_loc(sid, 2))
-        except Exception as exc:
+        except BaseException as exc:
+            # set_loc raises SystemExit on a bad row count; the result
+            # file must still be written so the launcher stops waiting.
             log(lines, "restore_failed %s" % type(exc).__name__)
         svc("stop", "camsvc")
         svc("start", "camsvc")
