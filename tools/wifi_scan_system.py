@@ -25,6 +25,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -91,14 +92,56 @@ def camera_ip(iface):
     return (ip.stdout or "").strip()
 
 
-def settings(argv, environ):
-    """Values from the JSON file in argv[1] when given, else the environment."""
+def settings(
+    argv: list[str],
+    environ: Mapping[str, str],
+) -> dict[str, str]:
+    """JSON object in argv[1], or the environment."""
     if len(argv) > 1:
         data = json.loads(Path(argv[1]).read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict):
             raise SystemExit("settings file must hold an object")
         return {str(k): str(v) for k, v in data.items() if v is not None}
     return dict(environ)
+
+
+def wlan_profile(name: str) -> str:
+    """Open WLAN profile XML. SSID text is escaped."""
+    safe = escape(name)
+    hex_name = name.encode().hex().upper()
+    return (
+        '<?xml version="1.0"?>\n'
+        "<WLANProfile"
+        ' xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">\n'
+        f"  <name>{safe}</name>\n"
+        "  <SSIDConfig><SSID>"
+        f"<hex>{hex_name}</hex><name>{safe}</name>"
+        "</SSID></SSIDConfig>\n"
+        "  <connectionType>ESS</connectionType>\n"
+        "  <connectionMode>manual</connectionMode>\n"
+        "  <MSM><security><authEncryption>\n"
+        "    <authentication>open</authentication>\n"
+        "    <encryption>none</encryption>\n"
+        "    <useOneX>false</useOneX>\n"
+        "  </authEncryption></security></MSM>\n"
+        "</WLANProfile>\n"
+    )
+
+
+def finish_location(
+    lines: list[str],
+    update: Callable[[], object],
+) -> bool:
+    """Log the location restore. Return False when it fails."""
+    try:
+        log(lines, "set2=%s" % update())
+    except Exception as exc:
+        log(lines, "restore_failed %s" % type(exc).__name__)
+        return False
+    except SystemExit as exc:
+        log(lines, f"restore_failed {type(exc).__name__}")
+        return False
+    return True
 
 
 def main():
@@ -109,7 +152,11 @@ def main():
         raise SystemExit("set CAMERA_AP_SSID and LOCATION_SID")
     iface = conf.get("WIFI_IFACE", "Wi-Fi 2")
     home = conf.get("HOME_PROFILE", "")
-    out = Path(conf.get("SCAN_OUT", str(Path(conf.get("TEMP", ".")) / "mipc-wifi-scan.txt")))
+    scan_out = conf.get(
+        "SCAN_OUT",
+        str(Path(conf.get("TEMP", ".")) / "mipc-wifi-scan.txt"),
+    )
+    out = Path(scan_out)
     xml = out.with_suffix(".xml")
     lines = [datetime.now().astimezone().isoformat()]
     joined = False
@@ -138,22 +185,7 @@ def main():
             time.sleep(3)
         if found:
             name = found["name"]
-            xml.write_text(
-                """<?xml version="1.0"?>
-<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">
-  <name>%s</name>
-  <SSIDConfig><SSID><hex>%s</hex><name>%s</name></SSID></SSIDConfig>
-  <connectionType>ESS</connectionType>
-  <connectionMode>manual</connectionMode>
-  <MSM><security><authEncryption>
-    <authentication>open</authentication>
-    <encryption>none</encryption>
-    <useOneX>false</useOneX>
-  </authEncryption></security></MSM>
-</WLANProfile>
-""" % (escape(name), name.encode().hex().upper(), escape(name)),
-                encoding="utf-8",
-            )
+            xml.write_text(wlan_profile(name), encoding="utf-8")
             subprocess.run(
                 ["netsh.exe", "wlan", "add", "profile", "filename=%s" % xml, "interface=%s" % iface, "user=all"],
                 capture_output=True, text=True, timeout=20,
@@ -180,12 +212,13 @@ def main():
             joined = addr.startswith("192.168.188.")
             log(lines, "joined=%s ip=%s" % (joined, addr))
     finally:
-        try:
-            log(lines, "set2=%s" % set_loc(sid, 2))
-        except BaseException as exc:
-            # set_loc raises SystemExit on a bad row count; the result
-            # file must still be written so the launcher stops waiting.
-            log(lines, "restore_failed %s" % type(exc).__name__)
+        # SystemExit is not an Exception. set_loc raises it on a bad
+        # row count. Catch that and Exception, write the result file,
+        # then exit non-zero. Leave KeyboardInterrupt alone.
+        def restore() -> object:
+            return set_loc(sid, 2)
+
+        failed = not finish_location(lines, restore)
         svc("stop", "camsvc")
         svc("start", "camsvc")
         xml.unlink(missing_ok=True)
@@ -197,6 +230,8 @@ def main():
             log(lines, "restore_home")
         log(lines, "done")
         out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if failed:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":
