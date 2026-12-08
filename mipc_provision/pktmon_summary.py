@@ -10,6 +10,7 @@ The formatted file Windows writes is UTF-16.
 import re
 import sys
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 HDR = re.compile(r"(\d{2}):(\d{2}):(\d{2})\.(\d{9}).*OriginalSize (\d+)")
@@ -87,13 +88,20 @@ def _events(text, camera_ip):
         pending = None
 
 
+@dataclass(slots=True)
+class _Record:
+    ident: tuple[str, ...]
+    ts: int
+    copies: int
+
+
 def summarize(text, camera_ip, window_us=WINDOW_US):
     icmp = set()
-    tcp = []
+    tcp: list[_Record] = []
     # Copies of two packets can interleave (A, B, A, B), so each packet is
     # matched against the last time its own identity was seen, not only
     # against the previous record.
-    last = {}
+    last: dict[tuple[str, ...], _Record] = {}
     dns = Counter()
 
     def take_names(rest):
@@ -107,12 +115,12 @@ def summarize(text, camera_ip, window_us=WINDOW_US):
                 icmp.add(ident)
             continue
         seen = last.get(ident)
-        if seen is not None and 0 <= ts - seen[1] <= window_us:
-            seen[1] = ts
-            seen[2] += 1
+        if seen is not None and 0 <= ts - seen.ts <= window_us:
+            seen.ts = ts
+            seen.copies += 1
             continue
         take_names(rest)
-        record = [ident, ts, 1]
+        record = _Record(ident, ts, 1)
         tcp.append(record)
         last[ident] = record
 
@@ -121,7 +129,8 @@ def summarize(text, camera_ip, window_us=WINDOW_US):
     payload = Counter()
     syn = 0
     inbound = 0
-    for ident, _, _copies in tcp:
+    for record in tcp:
+        ident = record.ident
         src, sport, dst, dport, flags, _seq, seq_end, _ack, paylen = ident
         nbytes = int(paylen)
         if seq_end and _seq:
