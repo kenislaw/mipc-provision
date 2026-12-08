@@ -26,6 +26,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -61,22 +62,40 @@ def svc(action, name):
     subprocess.run(["net.exe", action, name], capture_output=True, text=True, timeout=50)
 
 
-def parse(text):
-    nets = []
-    cur = None
+_SSID_LINE = re.compile(r"SSID\s+\d+\s+:\s*(.*)$")
+
+
+@dataclass(slots=True)
+class Network:
+    name: str
+    auth: str
+
+
+def parse(text: str) -> list[Network]:
+    nets: list[Network] = []
+    cur: Network | None = None
     for raw in text.splitlines():
         line = raw.strip()
-        match = re.match(r"SSID\s+\d+\s+:\s*(.*)$", line)
+        match = _SSID_LINE.match(line)
         if match:
-            if cur:
+            if cur is not None:
                 nets.append(cur)
-            cur = {"name": match.group(1).strip(), "auth": ""}
+            cur = Network(match.group(1).strip(), "")
             continue
-        if cur and line.startswith("Authentication"):
-            cur["auth"] = line.split(":", 1)[-1].strip()
-    if cur:
+        if cur is not None and line.startswith("Authentication"):
+            cur.auth = line.split(":", 1)[-1].strip()
+    if cur is not None:
         nets.append(cur)
     return nets
+
+
+def open_candidates(nets: list[Network], ssid: str) -> list[Network]:
+    """Open networks whose name is exactly ssid."""
+    return [
+        net
+        for net in nets
+        if net.name == ssid and "open" in net.auth.lower()
+    ]
 
 
 def camera_ip(iface):
@@ -177,14 +196,14 @@ def main():
                 capture_output=True, text=True, timeout=40,
             )
             nets = parse((scan.stdout or "") + (scan.stderr or ""))
-            cands = [n for n in nets if n["name"] == ssid and "open" in n["auth"].lower()]
+            cands = open_candidates(nets, ssid)
             log(lines, "try=%s ssids=%s candidates=%s" % (attempt, len(nets), len(cands)))
             if len(cands) == 1:
                 found = cands[0]
                 break
             time.sleep(3)
         if found:
-            name = found["name"]
+            name = found.name
             xml.write_text(wlan_profile(name), encoding="utf-8")
             subprocess.run(
                 ["netsh.exe", "wlan", "add", "profile", "filename=%s" % xml, "interface=%s" % iface, "user=all"],

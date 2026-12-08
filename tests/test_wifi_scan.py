@@ -46,6 +46,37 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("<authentication>open</authentication>", xml)
 
 
+class ScanChoiceTests(unittest.TestCase):
+    def test_one_open_match_is_the_candidate(self) -> None:
+        text = "\n".join([
+            "SSID 1 : lab-open",
+            "    Authentication          : Open",
+            "SSID 2 : lab-wpa",
+            "    Authentication          : WPA2-Personal",
+        ])
+        nets = scan.parse(text)
+        got = scan.open_candidates(nets, "lab-open")
+        self.assertEqual([net.name for net in got], ["lab-open"])
+
+    def test_two_open_matches_stay_two(self) -> None:
+        text = "\n".join([
+            "SSID 1 : lab-open",
+            "    Authentication          : Open",
+            "SSID 2 : lab-open",
+            "    Authentication          : Open",
+        ])
+        nets = scan.parse(text)
+        self.assertEqual(len(scan.open_candidates(nets, "lab-open")), 2)
+
+    def test_wpa_is_not_a_candidate(self) -> None:
+        text = "\n".join([
+            "SSID 1 : lab-open",
+            "    Authentication          : WPA2-Personal",
+        ])
+        nets = scan.parse(text)
+        self.assertEqual(scan.open_candidates(nets, "lab-open"), [])
+
+
 class RestoreTests(unittest.TestCase):
     def test_system_exit_is_a_failed_restore(self) -> None:
         lines: list[str] = []
